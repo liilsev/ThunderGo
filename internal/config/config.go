@@ -36,6 +36,7 @@ type Config struct {
 	ForceSubChannelID  int64   `env:"TG_FORCE_SUB_CHANNEL_ID"`
 	BannedChannelIDs   []int64 `env:"TG_BANNED_CHANNEL_IDS" envSeparator:","`
 	ChannelAutoProcess bool    `env:"TG_CHANNEL_AUTO_PROCESS"`
+	ReceiveUpdates     bool    `env:"TG_RECEIVE_UPDATES" envDefault:"true"`
 
 	// Optional — rate limiting
 	RateLimit int `env:"TG_RATE_LIMIT"` // per-user files per minute (0 = disabled)
