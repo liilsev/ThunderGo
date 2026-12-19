@@ -379,7 +379,7 @@ func (b *Bot) dispatchAsync(m *telegram.NewMessage) {
 	}
 
 	// m.IsChannel() is true only for broadcast channels (not supergroups); IsChannelPost() only matches forwarded posts.
-	if m.IsChannel() && b.Cfg.ChannelAutoProcess && m.IsMedia() {
+	if m.IsChannel() && b.Cfg.ChannelAutoProcess && m.ChatID() == b.Ingester.VaultChannelID() && m.IsMedia() {
 		b.handleChannelAutoProcess(m)
 		return
 	}
