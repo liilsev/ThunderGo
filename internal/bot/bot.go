@@ -161,18 +161,18 @@ func (b *Bot) Start(ctx context.Context) error {
 	}
 
 	b.registerBuiltinCommands()
-	b.primary.On(telegram.OnMessage, b.dispatch)
-	b.primary.OnCallback("broadcast_cancel", b.handleBroadcastCancel)
-	// Inline-button navigation callbacks: help/about re-send their messages;
-	// close deletes the host message. restart_broadcast is intentionally not
-	// wired (a button press can't supply a replied-to message).
-	b.primary.OnCallback("help", b.handleHelpCallback)
-	b.primary.OnCallback("about", b.handleAboutCallback)
-	b.primary.OnCallback("close", b.handleCloseCallback)
-	b.primary.OnCallback(string(telegram.OnCallbackQuery), b.handleUnsupportedCallback)
-
-	if err := b.registerCommandList(ctx); err != nil {
-		b.Log.Warn("failed to register bot commands with Telegram", "error", err)
+	if b.Cfg.ReceiveUpdates {
+		b.primary.On(telegram.OnMessage, b.dispatch)
+		b.primary.OnCallback("broadcast_cancel", b.handleBroadcastCancel)
+		b.primary.OnCallback("help", b.handleHelpCallback)
+		b.primary.OnCallback("about", b.handleAboutCallback)
+		b.primary.OnCallback("close", b.handleCloseCallback)
+		b.primary.OnCallback(string(telegram.OnCallbackQuery), b.handleUnsupportedCallback)
+		if err := b.registerCommandList(ctx); err != nil {
+			b.Log.Warn("failed to register bot commands with Telegram", "error", err)
+		}
+	} else {
+		b.Log.Info("bot update receiver disabled; running streaming-only")
 	}
 
 	b.Log.Info("bot started",
