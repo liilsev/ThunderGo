@@ -326,14 +326,19 @@ func (in *Ingester) Ingest(ctx context.Context, msg *telegram.NewMessage) Result
 	if err != nil {
 		return Result{Err: err}
 	}
-	type fwdResult struct {
-		msgs []telegram.NewMessage
-		err  error
-	}
 	var vaultMsgID int32
 	var vaultMsg *telegram.NewMessage
-	var fwdErr error
-forwardLoop:
+	if msg.ChatID() == in.vaultID {
+		// ReelRelay has already uploaded this exact message to the vault.
+		// Register it in MongoDB without forwarding or duplicating the media.
+		vaultMsgID, vaultMsg = msg.ID, msg
+	} else {
+		type fwdResult struct {
+			msgs []telegram.NewMessage
+			err  error
+		}
+		var fwdErr error
+	forwardLoop:
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
 			select {
@@ -387,6 +392,7 @@ forwardLoop:
 		}
 		return Result{Err: errors.New("forwarding returned no valid media message after retries")}
 	}
+	}
 
 	// The vault copy is the canonical object that will later be served. Derive
 	// every response-facing field from it, as FileToLink does.
@@ -397,8 +403,10 @@ forwardLoop:
 	mime := tgutil.ExtractMIME(vaultMsg)
 	size := tgutil.ExtractSize(vaultMsg)
 	if size <= 0 {
-		if _, delErr := primary.DeleteMessages(vaultPeer, []int32{vaultMsgID}); delErr != nil {
-			in.log.Warn("failed to delete zero-size vault message", "vault_msg_id", vaultMsgID, "error", delErr)
+		if msg.ChatID() != in.vaultID {
+			if _, delErr := primary.DeleteMessages(vaultPeer, []int32{vaultMsgID}); delErr != nil {
+				in.log.Warn("failed to delete zero-size vault message", "vault_msg_id", vaultMsgID, "error", delErr)
+			}
 		}
 		return Result{Err: errors.New("forwarded vault media has no usable file size")}
 	}
@@ -460,8 +468,10 @@ forwardLoop:
 				return Result{File: existing, Reused: false}
 			}
 		}
-		if _, delErr := primary.DeleteMessages(vaultPeer, []int32{vaultMsgID}); delErr != nil {
-			in.log.Warn("failed to delete orphaned vault message", "vault_msg_id", vaultMsgID, "error", delErr)
+		if msg.ChatID() != in.vaultID {
+			if _, delErr := primary.DeleteMessages(vaultPeer, []int32{vaultMsgID}); delErr != nil {
+				in.log.Warn("failed to delete orphaned vault message", "vault_msg_id", vaultMsgID, "error", delErr)
+			}
 		}
 		return Result{Err: fmt.Errorf("persisting canonical file record: %w", persistErr)}
 	}
