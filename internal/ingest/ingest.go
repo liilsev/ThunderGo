@@ -338,60 +338,60 @@ func (in *Ingester) Ingest(ctx context.Context, msg *telegram.NewMessage) Result
 			err  error
 		}
 		var fwdErr error
-	forwardLoop:
-	for attempt := 0; attempt < 3; attempt++ {
-		if attempt > 0 {
+		forwardLoop:
+		for attempt := 0; attempt < 3; attempt++ {
+			if attempt > 0 {
+				select {
+				case <-time.After(time.Duration(attempt*attempt) * time.Second): // 1s, 4s
+				case <-ctx.Done():
+					return Result{Err: fmt.Errorf("forwarding file to vault (context cancelled): %w", ctx.Err())}
+				}
+			}
+			fwdCh := make(chan fwdResult, 1)
+			go func() {
+				if ctx.Err() != nil {
+					fwdCh <- fwdResult{nil, ctx.Err()}
+					return
+				}
+				msgs, err := primary.Forward(vaultPeer, msg.Peer, []int32{msg.ID}, &telegram.ForwardOptions{HideAuthor: true})
+				fwdCh <- fwdResult{msgs, err}
+			}()
 			select {
-			case <-time.After(time.Duration(attempt*attempt) * time.Second): // 1s, 4s
+			case fwd := <-fwdCh:
+				if fwd.err == nil && len(fwd.msgs) > 0 && fwd.msgs[0].ID != 0 {
+					candidate := &fwd.msgs[0]
+					if candidate.IsMedia() && tgutil.FileKey(candidate) == key {
+						vaultMsgID = candidate.ID
+						vaultMsg = candidate
+						fwdErr = nil
+						break forwardLoop
+					}
+					// A non-media or mismatched forward cannot become canonical. Remove
+					// it immediately so a malformed forward does not leak vault rows.
+					if _, delErr := primary.DeleteMessages(vaultPeer, []int32{candidate.ID}); delErr != nil {
+						in.log.Warn("failed to delete invalid forwarded vault message", "vault_msg_id", candidate.ID, "error", delErr)
+					}
+					fwdErr = errors.New("forwarded vault message has missing or mismatched media")
+					break forwardLoop
+				}
+				fwdErr = fwd.err
+				if fwdErr == nil {
+					fwdErr = errors.New("forwarding returned no messages")
+				}
+				var rpcErr *gogram.ErrResponseCode
+				if errors.As(fwdErr, &rpcErr) && strings.HasPrefix(rpcErr.Message, "FLOOD_WAIT") {
+					break forwardLoop
+				}
 			case <-ctx.Done():
 				return Result{Err: fmt.Errorf("forwarding file to vault (context cancelled): %w", ctx.Err())}
 			}
 		}
-		fwdCh := make(chan fwdResult, 1)
-		go func() {
-			if ctx.Err() != nil {
-				fwdCh <- fwdResult{nil, ctx.Err()}
-				return
+		if vaultMsgID == 0 || vaultMsg == nil {
+			if fwdErr != nil {
+				return Result{Err: fmt.Errorf("forwarding file to vault after retries: %w", fwdErr)}
 			}
-			msgs, err := primary.Forward(vaultPeer, msg.Peer, []int32{msg.ID}, &telegram.ForwardOptions{HideAuthor: true})
-			fwdCh <- fwdResult{msgs, err}
-		}()
-		select {
-		case fwd := <-fwdCh:
-			if fwd.err == nil && len(fwd.msgs) > 0 && fwd.msgs[0].ID != 0 {
-				candidate := &fwd.msgs[0]
-				if candidate.IsMedia() && tgutil.FileKey(candidate) == key {
-					vaultMsgID = candidate.ID
-					vaultMsg = candidate
-					fwdErr = nil
-					break forwardLoop
-				}
-				// A non-media or mismatched forward cannot become canonical. Remove
-				// it immediately so a malformed forward does not leak vault rows.
-				if _, delErr := primary.DeleteMessages(vaultPeer, []int32{candidate.ID}); delErr != nil {
-					in.log.Warn("failed to delete invalid forwarded vault message", "vault_msg_id", candidate.ID, "error", delErr)
-				}
-				fwdErr = errors.New("forwarded vault message has missing or mismatched media")
-				break forwardLoop
-			}
-			fwdErr = fwd.err
-			if fwdErr == nil {
-				fwdErr = errors.New("forwarding returned no messages")
-			}
-			var rpcErr *gogram.ErrResponseCode
-			if errors.As(fwdErr, &rpcErr) && strings.HasPrefix(rpcErr.Message, "FLOOD_WAIT") {
-				break forwardLoop
-			}
-		case <-ctx.Done():
-			return Result{Err: fmt.Errorf("forwarding file to vault (context cancelled): %w", ctx.Err())}
+			return Result{Err: errors.New("forwarding returned no valid media message after retries")}
 		}
-	}
-	if vaultMsgID == 0 || vaultMsg == nil {
-		if fwdErr != nil {
-			return Result{Err: fmt.Errorf("forwarding file to vault after retries: %w", fwdErr)}
-		}
-		return Result{Err: errors.New("forwarding returned no valid media message after retries")}
-	}
 	}
 
 	// The vault copy is the canonical object that will later be served. Derive
